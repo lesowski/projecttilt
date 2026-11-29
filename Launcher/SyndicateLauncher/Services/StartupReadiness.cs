@@ -157,3 +157,9 @@ public sealed class LoginAbortedException : Exception
     public LoginAbortedException(string logPath)
         : base("Fortnite aborted the local login and showed the email/password screen. Log: " + logPath) => LogPath = logPath;
 }
+
+/// <summary>The match server (a hidden Fortnite) quit before its frontend loaded. Play retries once by itself.</summary>
+public sealed class HostExitedException : InvalidOperationException
+{
+    public HostExitedException(string message) : base(message) { }
+}

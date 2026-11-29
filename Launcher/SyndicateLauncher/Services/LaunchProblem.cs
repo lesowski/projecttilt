@@ -146,6 +146,24 @@ public sealed record LaunchProblem(string Title, IReadOnlyList<string> Steps)
             return new("Fortnite's game files are incomplete.", new[] { "Re-extract the complete Fortnite build into its folder.", "Choose that folder again in the launcher and press Play." });
         if (m.Contains("did not bring up the frontend") || m.Contains("did not become joinable"))
             return new("The match server took too long to start.", new[] { "Close other heavy apps; slower PCs need a few minutes the first time.", "Press Play again.", "If it keeps happening, send the log folder below to the team." });
+        // The match server (a hidden Fortnite) quit while starting. The title carries its exit code and the last fatal
+        // line from its log, so a report says what happened.
+        if (m.Contains("server host exited"))
+        {
+            if (m.Contains("0xc0000135") || m.Contains("0xc000007b") || m.Contains("0xc0000142"))
+                return new("Fortnite couldn't start: a Windows component it needs is missing.", new[] { "Install the Microsoft Visual C++ 2015-2022 Redistributable (x64) and the DirectX End-User Runtime from Microsoft's website.", "Restart your PC and press Play again." });
+            return new(firstSentence, new[] { "Press Play again (Tilt already retried once).", "Close other heavy apps, and add the Tilt and Fortnite folders to your antivirus exclusions.", "If it happens again, send the log folder below to the team." });
+        }
+        // MongoDB (the local account database): the launcher's own explanation follows the first sentence.
+        if (m.Contains("mongodb"))
+        {
+            var steps = new List<string>();
+            var details = Details(message);
+            if (details.Length > 0) steps.Add(details);
+            steps.Add("Press Play again.");
+            steps.Add("If it happens again, send the log folder below to the team.");
+            return new(firstSentence, steps);
+        }
         if (m.Contains("exited") || m.Contains("crash"))
             return new(firstSentence, new[] { "Press Play again.", "If it happens again, send the log folder below to the team." });
         if (m.Contains("backend") || m.Contains("mongo") || m.Contains("node"))
@@ -169,6 +187,14 @@ public sealed record LaunchProblem(string Title, IReadOnlyList<string> Steps)
             return (message[..at].Trim(), path);
         }
         return (message, null);
+    }
+
+    /// <summary>The text after the first sentence (the launcher's own hint), without a trailing "Log: ..." path.</summary>
+    private static string Details(string message)
+    {
+        var (text, _) = SplitLogs(message);
+        int dot = text.IndexOf(". ", StringComparison.Ordinal);
+        return dot > 0 ? text[(dot + 2)..].Trim() : "";
     }
 
     private static string FirstSentence(string message)

@@ -162,6 +162,16 @@ internal static class Program
    Func<string,bool> damaged=log=>(bool)backendType.GetMethod("DamagedDatabase",open)!.Invoke(null,new object[]{log})!;
    Check(damaged("{\"s\":\"E\",\"msg\":\"__wt_txn_recover:1239:Recovery failed\",\"error_str\":\"WT_ERROR: non-specific WiredTiger error\"}")&&damaged("{\"s\":\"F\",\"msg\":\"Fatal assertion\",\"attr\":{\"msgid\":50944}}"),"MongoDB: a journal that cannot be recovered counts as a damaged database.");
    Check(!damaged("")&&!damaged("{\"s\":\"E\",\"msg\":\"Failed to set up listener\",\"error\":\"Address already in use\"}"),"MongoDB: a busy port or an empty log is not treated as damage (the database is never moved aside for that).");
+   Func<string,string> classify=log=>backendType.GetMethod("ClassifyMongoFailure",open)!.Invoke(null,new object[]{log})!.ToString()!;
+   Check(classify("")=="NoLog"&&classify("{\"msg\":\"Failed to set up listener\",\"attr\":{\"error\":\"Address already in use\"}}")=="PortInUse"
+       &&classify("{\"msg\":\"Unable to lock the lock file\",\"attr\":{\"error\":\"Another mongod instance is already running on the dbpath\"}}")=="Locked"
+       &&classify("{\"msg\":\"UPGRADE PROBLEM: Found an invalid featureCompatibilityVersion document\"}")=="OtherVersion"
+       &&classify("{\"msg\":\"Recovery failed\",\"error_str\":\"WT_ERROR\"}")=="Damaged","MongoDB start failures are told apart (no log, port, lock, other version, damage).");
+   var mongoProblem=SyndicateLauncher.Services.LaunchProblem.From(new InvalidOperationException("MongoDB exited during startup (0x00000001). Port 27028 is used by another program: close other Tilt copies or restart your PC."));
+   Check(mongoProblem.Title.Contains("0x00000001")&&mongoProblem.Steps[0].Contains("Port 27028"),"MongoDB errors show their reason as the first step, not only generic steps.");
+   var hostProblem=SyndicateLauncher.Services.LaunchProblem.From(new SyndicateLauncher.Services.HostExitedException("The Tilt server host exited before the frontend loaded (0xC0000005: Fatal error!). Log: C:\\nowhere\\host.log"));
+   var dllProblem=SyndicateLauncher.Services.LaunchProblem.From(new SyndicateLauncher.Services.HostExitedException("The Tilt server host exited before the frontend loaded (0xC0000135). Log: C:\\nowhere\\host.log"));
+   Check(hostProblem.Title.Contains("0xC0000005")&&dllProblem.Steps[0].Contains("Visual C++"),"Server host exits show the exit code, and a missing Windows component gets its own fix.");
    var shutdown=(byte[])backendType.GetMethod("MongoShutdownMessage",open)!.Invoke(null,null)!;
    Check(BitConverter.ToInt32(shutdown,0)==shutdown.Length&&BitConverter.ToInt32(shutdown,12)==2013&&shutdown[20]==0&&BitConverter.ToInt32(shutdown,21)==shutdown.Length-21&&System.Text.Encoding.ASCII.GetString(shutdown).Contains("shutdown")&&System.Text.Encoding.ASCII.GetString(shutdown).Contains("admin"),"MongoDB shutdown command is a well-formed OP_MSG.");
    // Chapter 2 Season 1 (11.00) is playable in both editions; the backend gets season 11.

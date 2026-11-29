@@ -54,6 +54,32 @@ public static class PatchNotes
     public static IReadOnlyList<PatchRelease> Releases { get; } = new[]
     {
         new PatchRelease(
+            Version: "1.4.7",
+            Date: "November 29, 2026",
+            Title: "FIXES",
+            Summary: "Database and match server start fixes, and the Guided Missile no longer breaks your animations.",
+            Highlights: new[]
+            {
+                new PatchHighlight("Guided Missile",
+                    "Your character runs normally again after you steer a Guided Missile."),
+                new PatchHighlight("Clearer start errors",
+                    "Database and match server errors now say what went wrong and how to fix it."),
+            },
+            Sections: new[]
+            {
+                new PatchNoteSection("BUG FIXES", new[]
+                {
+                    "Fixed losing your run animations after using a Guided Missile.",
+                    "More \"MongoDB exited during startup\" cases are fixed automatically: a database from another install is set aside and Tilt starts its own, and two launchers starting at once no longer clash.",
+                    "When the match server closes while starting, the launcher retries once by itself.",
+                    "Start errors now show their real reason and exit code instead of only \"press Play again\".",
+                }),
+            },
+            KnownIssues: new[]
+            {
+                "Discord Rich Presence stays off until the new Tilt Discord application is set up.",
+            }),
+        new PatchRelease(
             Version: "1.4.6",
             Date: "November 29, 2026",
             Title: "LOOT POOL UPDATE",

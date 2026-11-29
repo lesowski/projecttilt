@@ -359,25 +359,114 @@ public static class SyndicateBackend
         string log = Path.Combine(root, "mongodb.log");
         long logStart = File.Exists(log) ? new FileInfo(log).Length : 0;
         status("Starting the local account database...");
-        if (await WaitForMongoAsync(StartMongo(mongod, root))) return;
+        var first = StartMongo(mongod, root);
+        if (await WaitForMongoAsync(first)) return;
 
         string reason = ReadLogFrom(log, logStart);
-        if (!DamagedDatabase(reason))
-            throw new InvalidOperationException("MongoDB exited during startup." + MongoHint(reason));
+        string code = ExitCode(first);
+        switch (ClassifyMongoFailure(reason))
+        {
+            case MongoFailure.PortInUse:
+                throw new InvalidOperationException("MongoDB exited during startup (" + code + "). Port " + MongoPort + " is used by another program: close other Tilt copies or restart your PC.");
+            case MongoFailure.Locked:
+                // Another mongod has this database open: often a second launcher starting at the same moment.
+                for (int i = 0; i < 80 && !PortOpen(MongoPort); i++) await Task.Delay(250);
+                if (PortOpen(MongoPort)) return;
+                throw new InvalidOperationException("MongoDB exited during startup (" + code + "). Another MongoDB is using the account database (another Tilt or Project Tilted window): close it, or end mongod.exe in Task Manager.");
+            case MongoFailure.NoAccess:
+                throw new InvalidOperationException("MongoDB exited during startup (" + code + "). Windows did not let it write to " + root + ": check that folder is not read-only and add it to your antivirus exclusions.");
+            case MongoFailure.NoLog:
+                throw new InvalidOperationException("MongoDB exited during startup (" + code + "). " + NoLogHint(first));
+            case MongoFailure.OtherVersion:
+                // Data from another MongoDB version (an older install): --repair cannot read it, so keep it as it is.
+                await StartFreshDatabaseAsync(mongod, root, "was made by another MongoDB version", status);
+                return;
+        }
 
+        // Damaged (or another fatal start error): MongoDB's own repair first, then a new database.
         status("The local account database was damaged. Repairing it, this can take a minute...");
         if (await RepairMongoAsync(mongod, root) && await WaitForMongoAsync(StartMongo(mongod, root)))
         {
             status("Repaired the local account database.");
             return;
         }
+        await StartFreshDatabaseAsync(mongod, root, "could not be repaired", status);
+    }
 
-        string aside = root + "-damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        try { Directory.Move(root, aside); }
-        catch (Exception error) { throw new InvalidOperationException("The local account database is damaged and could not be repaired or moved aside (" + error.Message + "). Close every Tilt window and press Play again."); }
-        status("The local account database could not be repaired, so Tilt started a new one. The old one is kept in " + aside + ".");
-        if (!await WaitForMongoAsync(StartMongo(mongod, root)))
-            throw new InvalidOperationException("MongoDB exited during startup, even with a new database." + MongoHint(ReadLogFrom(Path.Combine(root, "mongodb.log"), 0)));
+    /// <summary>Keeps the database folder aside (for support) and starts MongoDB on a new, empty one.</summary>
+    private static async Task StartFreshDatabaseAsync(string mongod, string root, string why, Action<string> status)
+    {
+        string own = Path.Combine(LegacyData.LocalDirectory, "SyndicateDatabase");
+        if (!string.Equals(Path.GetFullPath(root).TrimEnd('\\'), Path.GetFullPath(own).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) && !Directory.Exists(own))
+        {
+            // An older install's database (Project Tilted): leave it exactly where it is and start Tilt's own.
+            status("The account database from an older install " + why + ", so Tilt started its own (the old one was not changed).");
+            root = own;
+        }
+        else
+        {
+            string aside = root + "-damaged-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            try { Directory.Move(root, aside); }
+            catch (Exception error) { throw new InvalidOperationException("MongoDB exited during startup. The account database " + why + " and could not be moved aside (" + error.Message.Replace(". ", "; ") + "): close every Tilt window and end mongod.exe in Task Manager."); }
+            status("The local account database " + why + ", so Tilt started a new one. The old one is kept in " + aside + ".");
+        }
+        var fresh = StartMongo(mongod, root);
+        if (await WaitForMongoAsync(fresh)) return;
+        var reason = ReadLogFrom(Path.Combine(root, "mongodb.log"), 0);
+        throw new InvalidOperationException("MongoDB exited during startup, even with a new database (" + ExitCode(fresh) + "). "
+            + (reason.Length == 0 ? NoLogHint(fresh) : "Its last error: " + LastMongoError(reason)));
+    }
+
+    internal enum MongoFailure { Damaged, OtherVersion, PortInUse, Locked, NoAccess, NoLog }
+
+    /// <summary>What MongoDB's log says about why it quit while starting.</summary>
+    internal static MongoFailure ClassifyMongoFailure(string log)
+    {
+        if (log.Trim().Length == 0) return MongoFailure.NoLog;
+        if (log.Contains("Address already in use", StringComparison.OrdinalIgnoreCase) || log.Contains("Failed to set up listener", StringComparison.OrdinalIgnoreCase))
+            return MongoFailure.PortInUse;
+        if (log.Contains("Unable to lock the lock file", StringComparison.OrdinalIgnoreCase) || log.Contains("Another mongod instance is already running", StringComparison.OrdinalIgnoreCase))
+            return MongoFailure.Locked;
+        if (log.Contains("UPGRADE PROBLEM", StringComparison.Ordinal) || log.Contains("featureCompatibilityVersion", StringComparison.OrdinalIgnoreCase)
+            || log.Contains("unsupported WiredTiger file version", StringComparison.OrdinalIgnoreCase) || log.Contains("Failed to start up WiredTiger under any compatibility version", StringComparison.OrdinalIgnoreCase)
+            || log.Contains("unsupported upgrade or downgrade", StringComparison.OrdinalIgnoreCase))
+            return MongoFailure.OtherVersion;
+        if (!DamagedDatabase(log) && (log.Contains("Access is denied", StringComparison.OrdinalIgnoreCase) || log.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)))
+            return MongoFailure.NoAccess;
+        return MongoFailure.Damaged;
+    }
+
+    private static string ExitCode(Process process)
+    {
+        try { return process.HasExited ? "0x" + process.ExitCode.ToString("X8") : "still starting"; }
+        catch { return "exit code unknown"; }
+    }
+
+    /// <summary>mongod quit before writing its log: Windows refused to run it, or this PC cannot run it.</summary>
+    private static string NoLogHint(Process process)
+    {
+        int code; try { code = process.ExitCode; } catch { code = 0; }
+        return unchecked((uint)code) switch
+        {
+            0xC000001D => "This PC's processor does not support AVX, which Tilt's database (MongoDB 7) needs.",
+            0xC0000135 or 0xC000007B or 0xC0000142 => "A Windows file it needs is missing: install the Microsoft Visual C++ 2015-2022 Redistributable (x64), or extract the whole Tilt ZIP again.",
+            _ => "Windows may have blocked mongod.exe: add the Tilt folder to your antivirus exclusions and extract the whole ZIP again."
+        };
+    }
+
+    /// <summary>The last error or fatal line's message from MongoDB's JSON log, for the error shown to players.</summary>
+    private static string LastMongoError(string log)
+    {
+        foreach (var line in log.Split('\n').Reverse())
+        {
+            if (!line.Contains("\"s\":\"F\"") && !line.Contains("\"s\":\"E\"")) continue;
+            int at = line.IndexOf("\"msg\":\"", StringComparison.Ordinal);
+            if (at < 0) continue;
+            var text = line[(at + 7)..];
+            int end = text.IndexOf('"');
+            return (end > 0 ? text[..end] : text).Replace(". ", "; ").Trim();
+        }
+        return "see mongodb.log";
     }
 
     /// <summary>True once MongoDB listens; false when the process quit first.</summary>
@@ -403,13 +492,6 @@ public static class SyndicateBackend
         || log.Contains("WT_TRY_SALVAGE", StringComparison.Ordinal)
         || log.Contains("\"msgid\":50944", StringComparison.Ordinal)
         || log.Contains("corrupt", StringComparison.OrdinalIgnoreCase);
-
-    private static string MongoHint(string log) =>
-        log.Contains("Address already in use", StringComparison.OrdinalIgnoreCase) || log.Contains("SocketException", StringComparison.Ordinal)
-            ? " Port " + MongoPort + " is used by another program. Close other Tilt copies or restart your PC, then press Play again."
-            : log.Length == 0
-                ? " Windows may have blocked mongod.exe: add the Tilt folder to your antivirus exclusions and extract the whole ZIP again."
-                : "";
 
     private static string ReadLogFrom(string path, long offset)
     {

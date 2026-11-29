@@ -338,6 +338,16 @@ public static class GameLauncher
                 for (int i = 0; i < 40 && PortInUse(7777); i++)
                     await Task.Delay(250);
             }
+            catch (LaunchProblemException error) when (attempt == 1 && error.InnerException is HostExitedException)
+            {
+                // The match server often starts fine the second time (a slow disk, antivirus scanning the exe).
+                log?.Invoke("The match server quit while starting (" + error.InnerException.Message + "); retrying once.");
+                status("The match server closed while starting. Retrying automatically...");
+                for (int i = 0; i < 40 && Process.GetProcessesByName(Path.GetFileNameWithoutExtension(build.ExecutablePath)).Any(); i++)
+                    await Task.Delay(250);
+                for (int i = 0; i < 40 && PortInUse(7777); i++)
+                    await Task.Delay(250);
+            }
         }
     }
 
@@ -557,7 +567,7 @@ public static class GameLauncher
             while (timer.Elapsed < TimeSpan.FromMinutes(6))
             {
                 if (process.HasExited)
-                    throw new InvalidOperationException("The Tilt server host exited before the frontend loaded. Log: " + logPath);
+                    throw HostExited(process, logPath, HostLogCandidates(), marker);
                 int logState = LogState();
                 if (logState == 2)
                 {
@@ -842,6 +852,37 @@ public static class GameLauncher
             throw new LaunchProblemException(problem.WithLogs(sessionDirectory), error);
         }
     }
+    /// <summary>
+    /// The match server quit before its frontend loaded. The message carries its exit code and the last fatal line from
+    /// its own Fortnite log, so the error players see (and send) says what happened.
+    /// </summary>
+    private static HostExitedException HostExited(Process process, string logPath, IEnumerable<string> logs, string marker)
+    {
+        string code;
+        try { code = "0x" + process.ExitCode.ToString("X8"); } catch { code = "exit code unknown"; }
+        string? reason = null;
+        try
+        {
+            foreach (var file in logs)
+            {
+                var text = ReadSharedFile(file);
+                if (text.Length == 0 || !text.Contains(marker, StringComparison.Ordinal)) continue;
+                foreach (var key in new[] { "Fatal error", "Critical error", "LowLevelFatalError", "Assertion failed", "Unhandled Exception", "Error: Failed" })
+                {
+                    int at = text.LastIndexOf(key, StringComparison.OrdinalIgnoreCase);
+                    if (at < 0) continue;
+                    var line = text[at..Math.Min(text.Length, at + 160)];
+                    int end = line.IndexOfAny(new[] { '\r', '\n' });
+                    reason = (end > 0 ? line[..end] : line).Replace(". ", "; ").Trim();
+                    break;
+                }
+                break;
+            }
+        }
+        catch { }
+        return new HostExitedException("The Tilt server host exited before the frontend loaded (" + code + (reason is null ? "" : ": " + reason) + "). Log: " + logPath);
+    }
+
     private static string ReadSharedFile(string path)
     {
         try
@@ -974,7 +1015,7 @@ public static class GameLauncher
         while (timer.Elapsed < TimeSpan.FromMinutes(6))
         {
             if (process.HasExited)
-                throw new InvalidOperationException("The Tilt server host exited before the frontend loaded. Log: " + logPath);
+                throw HostExited(process, logPath, HostLogCandidatesFor(logPath, build), marker);
             int logState = LogState();
             if (logState == 2)
             {

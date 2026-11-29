@@ -2,6 +2,15 @@
 
 Launcher releases, newest first. Version numbers follow `<Version>` in `Launcher/SyndicateLauncher/SyndicateLauncher.csproj` and the in-launcher Patch Notes (`Launcher/SyndicateLauncher/Models/PatchNotes.cs`). Releases up to 1.3.1 are listed only in the Patch Notes.
 
+## 1.4.7 - November 29, 2026
+
+### Bug fixes
+
+- Guided Missile: when control returns to the player, the server ends any missile/remote-control ability still running and removes its gameplay effects; their tags kept the steering pose, so the character lost its run animations. The server logs what it ended.
+- MongoDB start failures are classified from its log: damaged (repair, then a new database), made by another MongoDB version (set aside without repair; an older install's folder is left untouched and Tilt starts its own), port in use, locked by another mongod (waits for a second launcher that is starting it), no write access, and no log at all (exit code: no AVX, missing Windows runtime, or blocked).
+- "The Tilt server host exited before the frontend loaded" now carries the exit code and the last fatal line of the host's log, and Play retries once automatically.
+- MongoDB and server host errors show their own reason as the first step instead of only generic steps.
+
 ## 1.4.6 - November 29, 2026
 
 ### Loot

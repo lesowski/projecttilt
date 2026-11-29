@@ -767,8 +767,70 @@ static void SyndicateAfterRemoteControl(AFortPlayerControllerAthena* PC, AFortPl
 		auto O = Move->GetOffset("MovementMode");
 		if (O != uint32(-1) && GetFromOffset<uint8>(Move, O) == 0) if (auto F = Move->GetFunction("SetMovementMode")) Move->Call<void>(F, uint8(1), uint8(0));
 	}
+	// The steering pose also comes from the missile's ability and the effects it puts on the character (their gameplay
+	// tags pick the "remote control" animations). The server never ended them, so the character kept the pose and lost
+	// its run animations after every missile. End any such ability still running and remove its effects, the way the
+	// game does when control comes back.
+	int Ended = 0, Removed = 0;
+	std::string Seen;
+	auto RemoteName = [](const std::string& N) {
+		for (auto Token : { "RCRocket", "RC_Rocket", "RemoteControl", "Guided", "_RC_", "GA_RC", "RCPawn" })
+			if (N.find(Token) != std::string::npos) return true;
+		return false;
+	};
+	auto State = (AFortPlayerStateAthena*)PC->PlayerState;
+	if (auto ASC = State ? State->AbilitySystemComponent : nullptr)
+	{
+		std::vector<UObject*> End;
+		if (auto SpecType = FindStruct("GameplayAbilitySpec"))
+			for (int I = 0; I < ASC->ActivatableAbilities.Items.Num(); ++I)
+			{
+				auto& Spec = ASC->ActivatableAbilities.Items.Get(I, FGameplayAbilitySpec::Size());
+				auto A = Spec.Ability;
+				if (!A) continue;
+				std::string N = A->Class->Name.ToString().c_str();
+				if (!RemoteName(N)) continue;
+				if (Seen.size() < 300) Seen += " ability:" + N;
+				for (auto Field : { "NonReplicatedInstances", "ReplicatedInstances" })
+				{
+					auto O = SpecType->GetOffset(Field);
+					if (O == uint32(-1)) continue;
+					auto& Instances = GetFromOffset<TArray<UObject*>>(&Spec, O);
+					if (Instances.Num() >= 0 && Instances.Num() < 16) for (auto Instance : Instances) if (Instance) End.push_back(Instance);
+				}
+			}
+		std::vector<const UClass*> Effects;
+		if (ASC->HasActiveGameplayEffects())
+			for (int I = 0; I < ASC->ActiveGameplayEffects.GameplayEffects_Internal.Num(); ++I)
+			{
+				auto Def = ASC->ActiveGameplayEffects.GameplayEffects_Internal.Get(I, FActiveGameplayEffect::Size()).Spec.Def;
+				if (!Def || !Def->Class) continue;
+				std::string N = Def->Class->Name.ToString().c_str();
+				if (!RemoteName(N)) continue;
+				if (Seen.size() < 300) Seen += " effect:" + N;
+				if (std::find(Effects.begin(), Effects.end(), Def->Class) == Effects.end()) Effects.push_back(Def->Class);
+			}
+		for (auto Instance : End)
+			if (auto Fn = Instance->GetFunction("K2_EndAbility")) if (Fn->GetParamsNamed().Size == 0) { Instance->ProcessEvent(Fn, nullptr); ++Ended; }
+		if (auto RemoveFn = ASC->GetFunction("RemoveActiveGameplayEffectBySourceEffect"))
+			for (auto Type : Effects)
+			{
+				auto Params = RemoveFn->GetParamsNamed();
+				std::vector<uint8> Data(Params.Size, 0);
+				bool Has = false;
+				for (auto& P : Params.NameOffsetMap)
+				{
+					if (P.Offset + P.ElementSize > Data.size()) continue;
+					if (P.Name == "GameplayEffect" && P.ElementSize == sizeof(void*)) { memcpy(Data.data() + P.Offset, &Type, sizeof(Type)); Has = true; }
+					if (P.Name == "StacksToRemove" && P.ElementSize == sizeof(int32)) { int32 All = -1; memcpy(Data.data() + P.Offset, &All, sizeof(All)); }
+				}
+				if (Has) { ASC->ProcessEvent(RemoveFn, Data.data()); ++Removed; }
+			}
+		State->ForceNetUpdate(); // the player state owns the ability system component
+	}
 	PC->ForceNetUpdate(); Pawn->ForceNetUpdate();
-	printf("[Syndicate] after remote control: cleared %d flag(s), %s\n", Cleared, Equipped ? "pickaxe put in hand" : NeedWeapon ? "no pickaxe found" : "weapon in hand kept");
+	printf("[Syndicate] after remote control: cleared %d flag(s), ended %d abilit%s, removed %d effect type(s), %s;%s\n", Cleared, Ended, Ended == 1 ? "y" : "ies", Removed,
+		Equipped ? "pickaxe put in hand" : NeedWeapon ? "no pickaxe found" : "weapon in hand kept", Seen.empty() ? " no remote-control abilities or effects found" : Seen.c_str());
 }
 
 extern uint64_t ApplyCharacterCustomization;
